@@ -1638,6 +1638,82 @@ namespace tests
         end function
 
         @async
+        @it("drops a later page cut from a listing paged by position, so it is read again when the listing reaches it")
+        function _()
+            m.makeStore()
+            m.store.callFunc("_define", "list", { request: { url: "/list" }, ttl: 300, pages: { next: "next", arg: "cursor", request: { url: "/list?after={cursor}" }, byPosition: true } })
+            first = m.store.callFunc("_query", "list", {}, {})
+            m.fake.callFunc("answerBody", 0, { items: ["a"], next: "c2" })
+            promises.chain(first, m).then(function(result as object, suite as object) as dynamic
+                more = suite.store.callFunc("_nextPage", "list", {})
+                suite.fake.callFunc("answerBody", 1, { items: ["b"], next: "" })
+                return more
+            end function).then(function(result as object, suite as object) as dynamic
+                suite.assertEqual(result.pages.count(), 2)
+                ' A removal: the listing now ends at the first page. The second page, still
+                ' fresh, is cut from it and dropped
+                suite.store.callFunc("_set", "list", {}, { items: ["a"], next: "" })
+                suite.assertEqual(suite.store.callFunc("_getStats").entries, 1)
+                suite.assertInvalid(suite.store.callFunc("_peek", "list", { cursor: "c2" }))
+                ' An addition runs the listing onto the second position again: it is read from
+                ' the server, not answered with the page that was cut
+                suite.store.callFunc("_set", "list", {}, { items: ["a"], next: "c2" })
+                more = suite.store.callFunc("_nextPage", "list", {})
+                suite.assertEqual(suite.fake.requestCount, 3)
+                suite.assertEqual(suite.fake.callFunc("requestAt", 2).url, "/list?after=c2")
+                suite.fake.callFunc("answerBody", 2, { items: ["c"], next: "" })
+                return more
+            end function).then(function(result as object, suite as object) as dynamic
+                suite.assertEqual(result.pages.count(), 2)
+                suite.assertEqual(result.pages[1].items[0], "c")
+                suite.done()
+                return invalid
+            end function).catch(function(error as dynamic, suite as object) as dynamic
+                suite.fail("rejected: " + formatJson(error))
+                suite.done()
+                return invalid
+            end function)
+        end function
+
+        @async
+        @it("does not refresh a page cut from a listing paged by position as if it were a first page")
+        function _()
+            m.makeStore()
+            m.store.callFunc("_define", "list", { request: { url: "/list" }, ttl: 300, pages: { next: "next", arg: "cursor", request: { url: "/list?after={cursor}" }, byPosition: true } })
+            ' Watched by name: every key of the query counts as watched
+            m.watchedOne = createObject("roSGNode", "Node")
+            m.watchedOne.addField("changed", "assocarray", true)
+            m.store.callFunc("_watch", "list", invalid, m.watchedOne)
+            first = m.store.callFunc("_query", "list", {}, {})
+            m.fake.callFunc("answerBody", 0, { items: ["a"], next: "c2" })
+            promises.chain(first, m).then(function(result as object, suite as object) as dynamic
+                more = suite.store.callFunc("_nextPage", "list", {})
+                suite.fake.callFunc("answerBody", 1, { items: ["b"], next: "" })
+                return more
+            end function).then(function(result as object, suite as object) as dynamic
+                ' A write expires the listing, and the server's first page now ends it
+                suite.store.callFunc("_expire", "list", {})
+                waiting = suite.store.callFunc("_query", "list", {}, {})
+                suite.fake.callFunc("answerBody", 2, { items: ["a"], next: "" })
+                return waiting
+            end function).then(function(result as object, suite as object) as dynamic
+                suite.assertEqual(result.pages.count(), 1)
+                suite.assertFalse(result.hasNext)
+                ' A refresh (a resume) asks for the first page only: the cut page is gone, not a
+                ' first page of its own to read again (and keep, fresh, for the next nextPage)
+                suite.store.callFunc("_refresh", invalid, invalid)
+                suite.assertEqual(suite.fake.requestCount, 4)
+                suite.assertEqual(suite.fake.callFunc("requestAt", 3).url, "/list")
+                suite.done()
+                return invalid
+            end function).catch(function(error as dynamic, suite as object) as dynamic
+                suite.fail("rejected: " + formatJson(error))
+                suite.done()
+                return invalid
+            end function)
+        end function
+
+        @async
         @it("keeps the later pages when a changed first page still points to the same next page")
         function _()
             m.makePagedStore()

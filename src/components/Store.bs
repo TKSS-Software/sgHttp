@@ -914,11 +914,22 @@ function lastPage(head as object) as object
     return m.cache[head.chain.peek()]
 end function
 
-' Drops the members of a head's chain from index on
+' Drops the members of a head's chain from index on. For a query paged by position the
+' members are removed from the cache too: each was cut from the listing as it was, and its
+' key names a position that now holds other entries. Kept, such a page would answer for that
+' position as soon as the listing reached it again (nextPage takes a fresh page from memory),
+' and refresh would ask for it again as if it were a first page; neither expire of the first
+' page nor lastPage can reach it once it is out of the chain.
 sub cutChain(head as object, index as integer)
+    definition = m.definitions[head.name]
+    byPosition = definition <> invalid and definition.pages <> invalid and definition.pages.byPosition
     while head.chain.count() > index
-        member = m.cache[head.chain.pop()]
-        if member <> invalid then member.head = ""
+        key = head.chain.pop()
+        member = m.cache[key]
+        if member <> invalid then
+            member.head = ""
+            if byPosition then removeEntry(key)
+        end if
     end while
 end sub
 
